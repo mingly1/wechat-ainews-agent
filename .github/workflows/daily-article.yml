@@ -1,0 +1,90 @@
+# =========================================================
+# 每日 AI 早报自动生成工作流
+# 每天 15:00（北京时间）自动运行，从飞书读取已选新闻，
+# 生成深度产业分析文章，发布到微信公众号草稿箱。
+# =========================================================
+name: 每日 AI 早报
+
+on:
+  schedule:
+    # 北京时间 15:00 = UTC 07:00
+    - cron: "0 7 * * *"
+  workflow_dispatch:  # 支持手动触发
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装中文字体（封面图生成）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-wqy-microhei
+          fc-cache -fv
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          pip install --upgrade pip
+          pip install -e .
+          pip install -r requirements.txt
+
+      - name: 创建环境变量文件
+        run: |
+          cat > .env << EOF
+          # === 智谱 AI ===
+          ZHIPU_API_KEY=${{ secrets.ZHIPU_API_KEY }}
+          ZHIPU_MODEL=${{ secrets.ZHIPU_MODEL }}
+
+          # === 微信公众号 ===
+          WECHAT_APPID=${{ secrets.WECHAT_APPID }}
+          WECHAT_APPSECRET=${{ secrets.WECHAT_APPSECRET }}
+          WECHAT_AUTHOR=${{ secrets.WECHAT_AUTHOR }}
+
+          # === 飞书多维表格 ===
+          FEISHU_APP_ID=${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET=${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_APP_TOKEN=${{ secrets.FEISHU_APP_TOKEN }}
+          FEISHU_TABLE_ID=${{ secrets.FEISHU_TABLE_ID }}
+          FEISHU_FIELD_TITLE=标题
+          FEISHU_FIELD_URL=链接
+          FEISHU_FIELD_SOURCE=来源
+          FEISHU_FIELD_SUMMARY=摘要
+          FEISHU_FIELD_STATUS=状态
+          FEISHU_FILTER_VALUE=最终入选
+
+          # === 其他 ===
+          LOG_LEVEL=INFO
+          EOF
+
+      - name: 运行文章生成
+        run: |
+          python -m ai_news_agent.main 2>&1 | tee output.log
+
+      - name: 上传生成的文章
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: articles-${{ github.run_id }}
+          path: data/
+          retention-days: 30
+
+      - name: 上传运行日志
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ github.run_id }}
+          path: output.log
+          retention-days: 30
