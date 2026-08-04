@@ -297,12 +297,22 @@ class WxRelayClient:
 
     # ── 健康检查 ──────────────────────────────────────
 
-    def health_check(self) -> bool:
-        """健康检查"""
+    def health_check(self, max_retries: int = 3, timeout: int = 30) -> bool:
+        """健康检查（带重试，应对云托管冷启动）
+
+        腾讯云 CloudBase Run 空闲时会缩到 0 实例，
+        首次请求可能需要 10-20 秒冷启动，因此需要重试。
+        """
         if not self.is_configured():
             return False
-        try:
-            resp = requests.get(f"{self.base_url}/health", timeout=10)
-            return resp.status_code == 200
-        except Exception:
-            return False
+        import time as _time
+        for attempt in range(max_retries):
+            try:
+                resp = requests.get(f"{self.base_url}/health", timeout=timeout)
+                if resp.status_code == 200:
+                    return True
+            except Exception:
+                pass
+            if attempt < max_retries - 1:
+                _time.sleep(5)
+        return False

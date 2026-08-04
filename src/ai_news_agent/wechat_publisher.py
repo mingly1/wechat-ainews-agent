@@ -33,10 +33,11 @@ class WeChatPublisher:
             if self.relay.health_check():
                 log.info("✅ 微信中转服务已就绪")
             else:
-                log.warning("⚠️ 微信中转服务健康检查失败，将降级为直连模式")
-                self.relay = None
+                # 健康检查失败仍保留 relay（可能只是冷启动延迟），
+                # 实际 API 调用时再判断；GitHub Actions 直连必失败（IP 不在白名单）
+                log.warning("⚠️ 微信中转服务健康检查未通过，仍将尝试使用中转（可能冷启动中）")
 
-        # 降级：直连 access_token
+        # 直连 access_token（仅当中转完全未配置时才需要）
         self.token = None
         if self.relay is None:
             self.token = self._get_access_token()
