@@ -74,7 +74,7 @@ jobs:
           FEISHU_FIELD_SOURCE=来源
           FEISHU_FIELD_SUMMARY=摘要
           FEISHU_FIELD_STATUS=状态
-          FEISHU_FIELD_DATE=日期
+          FEISHU_FIELD_DATE=采集日期
           FEISHU_FILTER_VALUE=最终入选
           FEISHU_MAX_DAYS=2
 
