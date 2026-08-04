@@ -140,20 +140,24 @@ def _pollinations_url(prompt: str, seed: int = 0) -> str:
     )
 
 
-def _generate_with_pollinations(prompt: str, seed: int = 0) -> bytes | None:
-    """用 Pollinations.ai 生成单张图片，返回二进制数据。"""
+def _generate_with_pollinations(prompt: str, seed: int = 0, retries: int = 2) -> bytes | None:
+    """用 Pollinations.ai 生成单张图片，返回二进制数据。支持重试。"""
     url = _pollinations_url(prompt, seed)
-    try:
-        resp = requests.get(url, timeout=90)
-        resp.raise_for_status()
-        ctype = resp.headers.get("content-type", "")
-        if "image" in ctype and len(resp.content) > 1000:
-            return resp.content
-        log.warning("Pollinations 返回非图片: %s, %d bytes", ctype, len(resp.content))
-        return None
-    except Exception as e:
-        log.error("Pollinations 请求失败: %s", e)
-        return None
+    for attempt in range(retries + 1):
+        try:
+            resp = requests.get(url, timeout=90)
+            resp.raise_for_status()
+            ctype = resp.headers.get("content-type", "")
+            if "image" in ctype and len(resp.content) > 1000:
+                return resp.content
+            log.warning("Pollinations 返回非图片: %s, %d bytes", ctype, len(resp.content))
+        except Exception as e:
+            if attempt < retries:
+                log.debug("Pollinations 第 %d 次失败，%d秒后重试: %s", attempt + 1, 3, e)
+                time.sleep(3)
+            else:
+                log.error("Pollinations 请求失败（%d次重试后）: %s", retries, e)
+    return None
 
 
 # ── ZhipuAI CogView-3 ──
@@ -204,63 +208,78 @@ def generate_illustrations(
     article_dir: str,
     skip_existing: bool = True,
     rate_limit_sec: float = 1.0,
+    max_workers: int = 4,
 ) -> list:
-    """为所有 panel 生成插图。
+    """为所有 panel 生成插图（并行）。
 
     Args:
         panels: [{"type": str, "text": str, "visual": str}, ...]
         article_dir: 图片保存目录
         skip_existing: 已存在的图片是否跳过
-        rate_limit_sec: 每次请求间隔（秒）
+        rate_limit_sec: 保留参数，并行模式下不使用全局延迟
+        max_workers: 并行生成线程数（默认 4）
 
     Returns:
         插图文件路径列表（与 panels 一一对应，失败的为 None）
     """
-    os.makedirs(article_dir, exist_ok=True)
-    paths: list[str | None] = []
-    total = len(panels)
-    success = 0
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
+    os.makedirs(article_dir, exist_ok=True)
+    total = len(panels)
+    paths: list[str | None] = [None] * total
+
+    # 第一轮：跳过已存在 + 筛出需要生成的 panel
+    to_generate = []  # [(index, panel), ...]
     for i, panel in enumerate(panels):
         visual = panel.get("visual", "")
-        ptype = panel.get("type", "explain")
         img_path = os.path.join(article_dir, f"panel_{i:02d}.png")
 
-        # 跳过已存在
         if skip_existing and os.path.exists(img_path) and os.path.getsize(img_path) > 1000:
             log.info("✅ Panel %d/%d 已存在，跳过", i + 1, total)
-            paths.append(img_path)
-            success += 1
+            paths[i] = img_path
             continue
 
-        # 无 visual 描述
         if not visual or not visual.strip():
             log.warning("⚠️ Panel %d 缺少 visual 描述，使用占位", i)
-            paths.append(None)
             continue
 
-        # 增强 prompt（融入中文文案语境）
+        to_generate.append((i, panel))
+
+    if not to_generate:
+        log.info("📊 插图生成完成: %d/%d 成功（全部跳过）", sum(1 for p in paths if p), total)
+        return paths
+
+    log.info("🎨 开始并行生成 %d/%d 张插图（%d 线程）...",
+             len(to_generate), total, min(max_workers, len(to_generate)))
+
+    def _gen_one(idx: int, panel: dict) -> tuple[int, str | None]:
+        """单个 panel 的生成任务（线程内执行）"""
+        visual = panel.get("visual", "")
+        ptype = panel.get("type", "explain")
         enhanced = _enhance_prompt(visual, ptype, panel.get("text", ""))
         log.info("🎨 生成插图 %d/%d [%s]: %s...",
-                 i + 1, total, ptype, enhanced[:80])
+                 idx + 1, total, ptype, enhanced[:80])
 
-        # 生成（用 seed 保证同 prompt 结果一致）
-        data = _generate_image(enhanced, seed=i * 42)
-
+        data = _generate_image(enhanced, seed=idx * 42)
         if data:
+            img_path = os.path.join(article_dir, f"panel_{idx:02d}.png")
             with open(img_path, "wb") as f:
                 f.write(data)
-            paths.append(img_path)
-            success += 1
-            log.info("✅ Panel %d 插图完成", i)
+            log.info("✅ Panel %d 插图完成", idx)
+            return (idx, img_path)
         else:
-            paths.append(None)
-            log.warning("❌ Panel %d 插图失败，将使用占位色块", i)
+            log.warning("❌ Panel %d 插图失败，将使用占位色块", idx)
+            return (idx, None)
 
-        # 速率限制
-        if i < total - 1:
-            time.sleep(rate_limit_sec)
+    # 并行生成
+    workers = min(max_workers, len(to_generate))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_gen_one, idx, panel): idx for idx, panel in to_generate}
+        for fut in as_completed(futures):
+            idx, result = fut.result()
+            paths[idx] = result
 
+    success = sum(1 for p in paths if p)
     log.info("📊 插图生成完成: %d/%d 成功", success, total)
     return paths
 

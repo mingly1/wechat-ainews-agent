@@ -96,6 +96,7 @@ jobs:
         env:
           RUN_ONCE: "1"
         run: |
+          mkdir -p data/ data/covers/ logs/
           python -m ai_news_agent.main 2>&1 | tee output.log
 
       - name: 上传生成的文章与长图
@@ -103,13 +104,8 @@ jobs:
         if: always()
         with:
           name: articles-${{ github.run_id }}
-          path: data/
+          path: |
+            data/
+            output.log
           retention-days: 30
-
-      - name: 上传运行日志
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: logs-${{ github.run_id }}
-          path: output.log
-          retention-days: 30
+          if-no-files-found: warn
