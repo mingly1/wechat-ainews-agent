@@ -1,9 +1,20 @@
+import os
 import json
-from zhipuai import ZhipuAI
-from .models import ArticleItem
-from .config import ZHIPU_API_KEY, ZHIPU_MODEL
+from openai import OpenAI
 
-client = ZhipuAI(api_key=ZHIPU_API_KEY)
+from .models import ArticleItem
+from .config import ZHIPU_API_KEY, ZHIPU_MODEL, NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
+
+# 使用智谱或 NVIDIA API，可通过 .env 中的 USE_NVIDIA_API 开关切换
+USE_NVIDIA_API = os.getenv("USE_NVIDIA_API", "false").lower() == "true"
+
+if USE_NVIDIA_API:
+    client = OpenAI(base_url=NVIDIA_BASE_URL, api_key=NVIDIA_API_KEY)
+    MODEL_NAME = NVIDIA_MODEL
+else:
+    from zhipuai import ZhipuAI
+    client = ZhipuAI(api_key=ZHIPU_API_KEY)
+    MODEL_NAME = ZHIPU_MODEL
 
 SUMMARY_PROMPT = """你是资深科技编辑。请基于以下新闻列表，生成结构化简报，严格输出 JSON：
 {{
@@ -30,7 +41,7 @@ def generate_briefing(items: list[ArticleItem], top_n: int = 8) -> dict:
     news_text = build_news_text(items, top_n)
     prompt = SUMMARY_PROMPT.format(news_text=news_text)
     resp = client.chat.completions.create(
-        model=ZHIPU_MODEL,
+        model=MODEL_NAME,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.4,
         response_format={"type": "json_object"},

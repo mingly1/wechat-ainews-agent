@@ -11,3 +11,7 @@ logs/
 .mypy_cache/
 *.egg-info/
 *.egg
+.temp/
+.workbuddy/
+debug_*.py
+src/ai_news_agent/long_image_legacy.py
