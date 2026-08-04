@@ -11,6 +11,7 @@ AI 插图生成器
 import os
 import time
 import logging
+import threading
 import requests
 import urllib.parse
 from pathlib import Path
@@ -22,6 +23,17 @@ POLLINATIONS_BASE = "https://image.pollinations.ai/prompt"
 # 画册面板为横向 (宽高比约 1.5:1 ~ 2:1)，使用宽幅生图减少裁剪损失
 POLLINATIONS_WIDTH = 1280
 POLLINATIONS_HEIGHT = 768
+
+# ── 限流状态（线程安全） ──
+# Pollinations 免费版对并发敏感，4 线程同时请求会触发 429
+# 用全局锁串行化请求，确保两次请求间至少间隔 POLLINATIONS_MIN_INTERVAL 秒
+_pollinations_lock = threading.Lock()
+_last_pollinations_ts: float = 0.0
+POLLINATIONS_MIN_INTERVAL = 3.0   # 请求间最小间隔（秒）
+POLLINATIONS_MAX_RETRIES = 4      # 429 时的最大重试次数
+
+# CogView 余额耗尽标志 —— 检测到"余额不足"后全局跳过，避免每张图浪费 ~10s 重试
+_cogview_balance_exhausted = False
 
 
 # ── prompt 增强 ──
@@ -140,30 +152,87 @@ def _pollinations_url(prompt: str, seed: int = 0) -> str:
     )
 
 
-def _generate_with_pollinations(prompt: str, seed: int = 0, retries: int = 2) -> bytes | None:
-    """用 Pollinations.ai 生成单张图片，返回二进制数据。支持重试。"""
+def _generate_with_pollinations(prompt: str, seed: int = 0) -> bytes | None:
+    """用 Pollinations.ai 生成单张图片，返回二进制数据。
+
+    限流策略：
+    1. 全局锁串行化请求 —— 即使有 4 个线程，Pollinations 请求也排队执行
+    2. 请求间最小间隔 3 秒 —— 避免触发免费版并发限流
+    3. 429 时指数退避（5s→10s→20s→40s）—— 给服务端恢复时间
+    """
+    global _last_pollinations_ts
     url = _pollinations_url(prompt, seed)
-    for attempt in range(retries + 1):
-        try:
-            resp = requests.get(url, timeout=90)
-            resp.raise_for_status()
-            ctype = resp.headers.get("content-type", "")
-            if "image" in ctype and len(resp.content) > 1000:
-                return resp.content
-            log.warning("Pollinations 返回非图片: %s, %d bytes", ctype, len(resp.content))
-        except Exception as e:
-            if attempt < retries:
-                log.debug("Pollinations 第 %d 次失败，%d秒后重试: %s", attempt + 1, 3, e)
-                time.sleep(3)
+
+    for attempt in range(POLLINATIONS_MAX_RETRIES + 1):
+        # ── 串行化：获取锁 → 等待间隔 → 请求 → 释放锁 ──
+        with _pollinations_lock:
+            elapsed = time.time() - _last_pollinations_ts
+            if elapsed < POLLINATIONS_MIN_INTERVAL:
+                time.sleep(POLLINATIONS_MIN_INTERVAL - elapsed)
+
+            try:
+                resp = requests.get(url, timeout=90)
+                _last_pollinations_ts = time.time()
+            except Exception as e:
+                _last_pollinations_ts = time.time()
+                if attempt < POLLINATIONS_MAX_RETRIES:
+                    wait = 5 * (2 ** attempt)
+                    log.warning("Pollinations 请求异常: %s，%ds 后重试(%d/%d)",
+                                str(e)[:80], wait, attempt + 1, POLLINATIONS_MAX_RETRIES + 1)
+                    # 锁已释放，在锁外等待
+                else:
+                    log.error("Pollinations 请求失败（%d 次重试后）: %s", POLLINATIONS_MAX_RETRIES, e)
+                    return None
+                continue  # 重试，重新获取锁
+
+        # ── 锁外处理响应 ──
+        if resp.status_code == 429:
+            if attempt < POLLINATIONS_MAX_RETRIES:
+                wait = 5 * (2 ** attempt)  # 5s, 10s, 20s, 40s
+                log.warning("Pollinations 429 限流，等待 %ds 后重试(%d/%d)",
+                            wait, attempt + 1, POLLINATIONS_MAX_RETRIES + 1)
+                time.sleep(wait)
+                continue
             else:
-                log.error("Pollinations 请求失败（%d次重试后）: %s", retries, e)
+                log.error("Pollinations 429 限流，已达最大重试次数(%d)", POLLINATIONS_MAX_RETRIES)
+                return None
+
+        try:
+            resp.raise_for_status()
+        except Exception as e:
+            if attempt < POLLINATIONS_MAX_RETRIES:
+                wait = 5 * (2 ** attempt)
+                log.warning("Pollinations HTTP 错误: %s，%ds 后重试(%d/%d)",
+                            str(e)[:80], wait, attempt + 1, POLLINATIONS_MAX_RETRIES + 1)
+                time.sleep(wait)
+                continue
+            else:
+                log.error("Pollinations 请求失败（%d 次重试后）: %s", POLLINATIONS_MAX_RETRIES, e)
+                return None
+
+        ctype = resp.headers.get("content-type", "")
+        if "image" in ctype and len(resp.content) > 1000:
+            return resp.content
+
+        log.warning("Pollinations 返回非图片: %s, %d bytes", ctype, len(resp.content))
+        if attempt < POLLINATIONS_MAX_RETRIES:
+            time.sleep(2)
+
     return None
 
 
 # ── ZhipuAI CogView-3 ──
 
 def _generate_with_cogview(prompt: str) -> bytes | None:
-    """用 ZhipuAI CogView-3 生成单张图片，返回二进制数据。"""
+    """用 ZhipuAI CogView-3 生成单张图片，返回二进制数据。
+
+    余额耗尽后自动跳过：检测到"余额不足"错误码 1113 后设置全局标志，
+    后续调用直接返回 None，避免每张图浪费 ~10s 在无效重试上。
+    """
+    global _cogview_balance_exhausted
+    if _cogview_balance_exhausted:
+        return None
+
     try:
         from .config import ZHIPU_API_KEY
         from zhipuai import ZhipuAI
@@ -180,7 +249,13 @@ def _generate_with_cogview(prompt: str) -> bytes | None:
         r.raise_for_status()
         return r.content
     except Exception as e:
-        log.warning("CogView 失败，回退到 Pollinations: %s", e)
+        err_str = str(e)
+        # 智谱余额不足错误码 1113 —— 设置标志位，后续全部跳过 CogView
+        if "余额不足" in err_str or "1113" in err_str:
+            _cogview_balance_exhausted = True
+            log.warning("⚠️ CogView 余额不足（错误码 1113），后续将跳过 CogView 直接用 Pollinations")
+        else:
+            log.warning("CogView 失败: %s", e)
         return None
 
 
