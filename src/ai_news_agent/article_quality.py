@@ -52,16 +52,21 @@ class QualityReport:
     golden_quotes_count: int = 0
 
 
-def check_article_quality(title: str, content: str) -> QualityReport:
+def check_article_quality(title: str, content: str, panels: list = None) -> QualityReport:
     """检测文章质量，返回评分报告
 
     Args:
         title: 文章标题
         content: 文章正文（Markdown 格式）
+        panels: 画册格式的 panel 列表（可选）。提供时使用画册专用评分。
 
     Returns:
         QualityReport: 包含评分、详情、建议的完整报告
     """
+    # 画册格式走专用评分
+    if panels is not None:
+        return _check_panel_quality(title, content, panels)
+
     report = QualityReport(title=title)
     details = {}
     suggestions = []
@@ -129,6 +134,119 @@ def check_article_quality(title: str, content: str) -> QualityReport:
     total_score += engage_score
 
     # ── 6. 段落可读性检测（10 分）──
+    paragraph_score, para_issues = _check_paragraphs(content)
+    details["段落可读性"] = f"{paragraph_score}/10"
+    suggestions.extend(para_issues)
+    total_score += paragraph_score
+
+    # ── 汇总 ──
+    report.total_score = total_score
+    report.passed = total_score >= 60
+    report.details = details
+    report.suggestions = suggestions
+    report.reading_time_min = max(1, round(word_count / 400))
+
+    return report
+
+
+def _check_panel_quality(title: str, content: str, panels: list) -> QualityReport:
+    """画册格式文章专用质量评分
+
+    评分维度（满分 100）：
+    - Panel 数量与结构多样性（25 分）
+    - 总字数（15 分）
+    - 标题质量（20 分）
+    - 金句（insight panel）数量（15 分）
+    - 收尾 panel 完整性（15 分）
+    - 段落可读性（10 分）
+    """
+    report = QualityReport(title=title)
+    details = {}
+    suggestions = []
+    total_score = 0
+
+    # ── 1. Panel 数量与结构多样性（25 分）──
+    panel_count = len(panels)
+    panel_types = set(p.get("type", "explain") for p in panels)
+    expected_types = {"scene", "explain", "data", "insight", "transition", "close"}
+
+    if 10 <= panel_count <= 14:
+        count_score = 10
+    elif 8 <= panel_count <= 16:
+        count_score = 7
+    elif panel_count >= 6:
+        count_score = 4
+        suggestions.append(f"⚠️ Panel 数量偏少（{panel_count} 个，建议 10-14 个）")
+    else:
+        count_score = 0
+        suggestions.append(f"❌ Panel 数量严重不足（{panel_count} 个）")
+
+    type_diversity = len(panel_types & expected_types)
+    diversity_score = min(15, type_diversity * 3)
+    missing_types = expected_types - panel_types
+    if missing_types:
+        suggestions.append(f"⚠️ 缺少 panel 类型: {', '.join(missing_types)}")
+
+    details["Panel结构"] = f"{panel_count} 个 panel, {type_diversity}/6 种类型 ({count_score + diversity_score}/25)"
+    total_score += count_score + diversity_score
+
+    # ── 2. 总字数（15 分）── 画册格式字数门槛更低
+    all_text = "".join(p.get("text", "") for p in panels)
+    word_count = len(re.sub(r'[#*>\-\[\]`\(\)\n\r\t\s]', '', all_text))
+    report.word_count = word_count
+    if word_count >= 1200:
+        word_score = 15
+    elif word_count >= 800:
+        word_score = 10
+        suggestions.append("⚠️ 总字数偏少（建议 ≥1200 字）")
+    elif word_count >= 500:
+        word_score = 5
+        suggestions.append("⚠️ 总字数不足 800 字，内容深度可能不够")
+    else:
+        word_score = 0
+        suggestions.append("❌ 总字数严重不足（<500 字）")
+    details["字数"] = f"{word_count} 字 ({word_score}/15)"
+    total_score += word_score
+
+    # ── 3. 标题质量（20 分）──
+    title_score, title_issues = _check_title(title)
+    details["标题质量"] = f"{title_score}/20"
+    suggestions.extend(title_issues)
+    total_score += title_score
+
+    # ── 4. 金句（insight panel）数量（15 分）──
+    insight_count = sum(1 for p in panels if p.get("type") == "insight")
+    report.golden_quotes_count = insight_count
+    if insight_count >= 3:
+        golden_score = 15
+    elif insight_count >= 2:
+        golden_score = 10
+        suggestions.append("⚠️ 金句 panel 不足（建议 3 个）")
+    elif insight_count >= 1:
+        golden_score = 5
+        suggestions.append("⚠️ 只有 1 个金句 panel")
+    else:
+        golden_score = 0
+        suggestions.append("❌ 没有 insight panel（金句），传播力大打折扣")
+    details["金句"] = f"{insight_count} 个 insight ({golden_score}/15)"
+    total_score += golden_score
+
+    # ── 5. 收尾 panel 完整性（15 分）──
+    has_close = any(p.get("type") == "close" for p in panels)
+    has_scene = any(p.get("type") == "scene" for p in panels)
+    close_score = 0
+    if has_close:
+        close_score += 10
+    else:
+        suggestions.append("⚠️ 缺少 close panel（收尾）")
+    if has_scene:
+        close_score += 5
+    else:
+        suggestions.append("⚠️ 缺少 scene panel（场景开场）")
+    details["首尾完整性"] = f"{'有' if has_scene else '无'} scene + {'有' if has_close else '无'} close ({close_score}/15)"
+    total_score += close_score
+
+    # ── 6. 段落可读性（10 分）──
     paragraph_score, para_issues = _check_paragraphs(content)
     details["段落可读性"] = f"{paragraph_score}/10"
     suggestions.extend(para_issues)

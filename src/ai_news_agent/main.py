@@ -97,10 +97,11 @@ def job():
                     article = generate_visual_article(item)
                     article_md = panels_to_markdown(article)
 
-                    # 质量检测（基于 markdown 内容）
+                    # 质量检测（画册格式专用评分）
                     quality_report = check_article_quality(
                         title=article.get("title", item.title),
                         content=article_md,
+                        panels=article.get("panels", []),
                     )
                     print_quality_report(quality_report)
                     if not quality_report.passed:

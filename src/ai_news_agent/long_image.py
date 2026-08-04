@@ -30,16 +30,51 @@ WHITE = (255, 255, 255)
 QUOTE_C = (140, 140, 140)
 DIM_BG = (0, 0, 0)  # 半透明遮罩底色
 
-# ── 字体 ──
-_FB = Path("C:/Windows/Fonts")
-F_B = _FB / "msyhbd.ttc"
-F_R = _FB / "msyh.ttc"
-F_L = _FB / "msyhl.ttc"
-F_K = _FB / "simkai.ttf"
+# ── 字体（跨平台） ──
+import os as _os
+
+def _find_font(bold: bool = False, light: bool = False, kai: bool = False) -> str:
+    """跨平台字体查找：Windows 微软雅黑 → Linux 文泉驿 → macOS 苹方"""
+    candidates = []
+    if kai:
+        candidates = [
+            "C:/Windows/Fonts/simkai.ttf",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",  # zenhei 接近楷体风格
+            "/System/Library/Fonts/STKaiti.ttf",
+        ]
+    elif bold:
+        candidates = [
+            "C:/Windows/Fonts/msyhbd.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",  # zenhei 较粗
+            "/System/Library/Fonts/PingFang.ttc",
+        ]
+    elif light:
+        candidates = [
+            "C:/Windows/Fonts/msyhl.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",  # microhei 较细
+            "/System/Library/Fonts/PingFang.ttc",
+        ]
+    else:  # regular
+        candidates = [
+            "C:/Windows/Fonts/msyh.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+        ]
+    for p in candidates:
+        if _os.path.exists(p):
+            return p
+    return ""  # fallback to default
+
+F_B = _find_font(bold=True)
+F_R = _find_font()
+F_L = _find_font(light=True)
+F_K = _find_font(kai=True)
 
 
-def _font(path: Path, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(str(path), size)
+def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    if path and Path(path).exists():
+        return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
 
 
 def _wrap(text: str, font: ImageFont.FreeTypeFont, max_w: int, draw: ImageDraw.Draw) -> list:
